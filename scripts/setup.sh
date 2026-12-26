@@ -89,12 +89,8 @@ EOF
 configure_toolchain() {
     log "Configuring Go toolchain baseline: go${GO_VERSION}"
 
-    # Persist the exact repository pin for shells launched after setup.
-    # Deliberately omit +auto so module operations cannot select a newer Go.
-    go env -w "GOTOOLCHAIN=${GO_TOOLCHAIN}"
-
-    # Also export it for this setup process so there is no ambiguity if the
-    # user's existing GOENV has not yet been re-read by a child process.
+    # This explicit setup may obtain the pinned toolchain, but must never
+    # rewrite the user-wide Go environment. Keep the selection process-local.
     export GOTOOLCHAIN="${GO_TOOLCHAIN}"
 }
 

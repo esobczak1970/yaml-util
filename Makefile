@@ -13,8 +13,9 @@ SHELL := /bin/bash
 APP_NAME := yaml-util
 GO ?= go
 GO_VERSION ?= $(shell tr -d '[:space:]' < .go-version)
-GO_TOOLCHAIN ?= go$(GO_VERSION)
+GO_TOOLCHAIN ?= local
 GO_RUN = GOTOOLCHAIN=$(GO_TOOLCHAIN) $(GO)
+GO_OFFLINE = GOPROXY=off $(GO_RUN)
 BIN_DIR ?= $(CURDIR)/bin
 COVERAGE_FILE ?= coverage.out
 # golangci-lint v2 supports Go from .go-version. Never downgrade to v1 as a workaround;
@@ -28,13 +29,14 @@ GOLANGCI_LINT_BIN ?= $(GO_TOOLS_CACHE_ROOT)/golangci-lint/$(GOLANGCI_LINT_VERSIO
 GO_TEST_FLAGS ?=
 PKGS ?= ./...
 
-.PHONY: help all doctor deps tidy update format format-check vet lint test test-race coverage build check ci clean modernize-check golangci-lint-bin
+.PHONY: help all doctor deps tidy update upgrade tools format format-check vet lint test test-race coverage build check ci clean modernize-check golangci-lint-bin
 
 help:
 	@printf '%s\n' \
 	  'yaml-util Make targets:' \
 	  '  make doctor       - Verify the local Go development toolchain.' \
-	  '  make deps         - Download module dependencies.' \
+	  '  make deps         - Explicitly download and verify module dependencies.' \
+	  '  make tools        - Explicitly prepare the pinned linter.' \
 	  '  make format       - Apply gofmt simplifications to Go source.' \
 	  '  make format-check - Fail when Go source is not gofmt clean.' \
 	  '  make lint         - Run golangci-lint using the repository-pinned version.' \
@@ -43,7 +45,7 @@ help:
 	  '  make test-race    - Run tests with the race detector.' \
 	  '  make coverage     - Write $(COVERAGE_FILE) with package coverage.' \
 	  '  make build        - Compile the project.' \
-	  '  make check        - Run formatting, vet, lint, tests, and build.' \
+	  '  make check        - Run formatting, vet, lint, modernization, race tests, and build.' \
 	  '  make ci           - Download dependencies and run make check.' \
 	  '  make clean        - Remove generated build/test artifacts.' \
 	  ''
@@ -53,6 +55,7 @@ help:
 	  '  make all                    - Alias for make build.' \
 	  '  make tidy                   - Normalize Go module files (modifies files).' \
 	  '  make update                 - Upgrade dependencies and tidy modules (modifies files).' \
+	  '  make upgrade                - Update compatible patch dependencies, verify and check.' \
 	  '  make vet                    - Run go vet across packages.' \
 	  '  make golangci-lint-bin      - Install or verify the shared versioned linter binary (internal).' \
 	  '  make go-version-check       - Check the pinned Go version/module contract.'
@@ -68,6 +71,7 @@ doctor:
 
 deps: doctor
 	$(GO_RUN) mod download
+	$(GO_RUN) mod verify
 
 tidy: doctor
 	$(GO_RUN) mod tidy
@@ -76,19 +80,24 @@ update: doctor
 	$(GO_RUN) get -u ./...
 	$(GO_RUN) mod tidy
 
+upgrade: doctor
+	$(GO_RUN) get -u=patch ./...
+	$(GO_RUN) mod tidy
+	$(GO_RUN) mod verify
+	$(MAKE) ci
+
+# Never traverse hidden caches, dependency trees or generated build areas.
 format: doctor
 	@gofmt_bin="$$($(GO_RUN) env GOROOT)/bin/gofmt"; \
-	files="$$(find . -type f -name '*.go' -not -path './vendor/*' -not -path './bin/*')"; \
-	if [[ -n "$$files" ]]; then "$$gofmt_bin" -s -w $$files; fi
+	find . -type d \( -name '.*' ! -name '.' -o -name vendor -o -name bin -o -name build -o -name dist \) -prune -o -type f -name '*.go' -exec "$$gofmt_bin" -s -w {} +
 
 format-check: doctor
 	@gofmt_bin="$$($(GO_RUN) env GOROOT)/bin/gofmt"; \
-	files="$$(find . -type f -name '*.go' -not -path './vendor/*' -not -path './bin/*')"; \
-	bad="$$(if [[ -n "$$files" ]]; then "$$gofmt_bin" -s -l $$files; fi)"; \
+	bad="$$(find . -type d \( -name '.*' ! -name '.' -o -name vendor -o -name bin -o -name build -o -name dist \) -prune -o -type f -name '*.go' -exec "$$gofmt_bin" -s -l {} +)"; \
 	if [[ -n "$$bad" ]]; then echo "The following Go files need formatting:"; echo "$$bad"; exit 1; fi
 
-vet: deps
-	$(GO_RUN) vet $(PKGS)
+vet: doctor
+	$(GO_OFFLINE) vet -mod=readonly $(PKGS)
 
 golangci-lint-bin: doctor
 	@case "$(GOLANGCI_LINT_VERSION)" in \
@@ -108,28 +117,37 @@ golangci-lint-bin: doctor
 	built_cgo="$$($(GO_RUN) version -m "$(GOLANGCI_LINT_BIN)" | awk '$$1 == "build" && $$2 ~ /^CGO_ENABLED=/ {sub(/^CGO_ENABLED=/, "", $$2); print $$2; exit}')"; \
 	[[ "$$installed" == "$$expected" && "$$built_go" == "$$current_go" && "$$built_cgo" == "0" ]] || { echo "golangci-lint verification failed: expected $$expected built with $$current_go, got $$installed built with $$built_go." >&2; exit 1; }
 
-lint: golangci-lint-bin
-	GOTOOLCHAIN="$(GO_TOOLCHAIN)" "$(GOLANGCI_LINT_BIN)" run --timeout="$(GOLANGCI_LINT_TIMEOUT)" $(PKGS)
+tools: golangci-lint-bin
 
-test: deps
-	$(GO_RUN) test -count=1 $(GO_TEST_FLAGS) $(PKGS)
+lint: doctor
+	@test -x "$(GOLANGCI_LINT_BIN)" || { echo "Pinned linter missing; run make tools first." >&2; exit 1; }
+	@expected="$(GOLANGCI_LINT_VERSION)"; expected="$${expected#v}"; current_go="$$($(GO_RUN) env GOVERSION)"; \
+	installed="$$($(GOLANGCI_LINT_BIN) --version | awk '{for (i=1;i<=NF;i++) if ($$i=="version") {print $$(i+1); exit}}')"; \
+	built_go="$$($(GO_RUN) version -m "$(GOLANGCI_LINT_BIN)" | awk 'NR==1 {print $$2}')"; \
+	built_cgo="$$($(GO_RUN) version -m "$(GOLANGCI_LINT_BIN)" | awk '$$1 == "build" && $$2 ~ /^CGO_ENABLED=/ {sub(/^CGO_ENABLED=/, "", $$2); print $$2; exit}')"; \
+	[[ "$$installed" == "$$expected" && "$$built_go" == "$$current_go" && "$$built_cgo" == "0" ]] || { echo "Pinned linter mismatch; run make tools first." >&2; exit 1; }
+	GOPROXY=off GOTOOLCHAIN="$(GO_TOOLCHAIN)" "$(GOLANGCI_LINT_BIN)" run --timeout="$(GOLANGCI_LINT_TIMEOUT)" $(PKGS)
 
-test-race: deps
-	$(GO_RUN) test -race -count=1 $(GO_TEST_FLAGS) $(PKGS)
+test: doctor
+	$(GO_OFFLINE) test -mod=readonly -count=1 $(GO_TEST_FLAGS) $(PKGS)
 
-coverage: deps
-	$(GO_RUN) test -count=1 -coverprofile="$(COVERAGE_FILE)" $(GO_TEST_FLAGS) $(PKGS)
+test-race: doctor
+	$(GO_OFFLINE) test -mod=readonly -race -count=1 $(GO_TEST_FLAGS) $(PKGS)
+
+coverage: doctor
+	$(GO_OFFLINE) test -mod=readonly -count=1 -coverprofile="$(COVERAGE_FILE)" $(GO_TEST_FLAGS) $(PKGS)
 	$(GO_RUN) tool cover -func="$(COVERAGE_FILE)"
 
-build: deps
-	$(GO_RUN) build -trimpath ./...
+build: doctor
+	$(GO_OFFLINE) build -mod=readonly -trimpath ./...
 
-modernize-check: deps
-	$(GO_RUN) fix -diff $(PKGS)
+modernize-check: doctor
+	@out="$$($(GO_OFFLINE) fix -mod=readonly -diff $(PKGS))"; [[ -z "$$out" ]] || { printf '%s\n' "$$out"; exit 1; }
 
-check: format-check vet lint modernize-check test build
+check: format-check vet lint modernize-check test-race build
 
-ci: deps check
+ci: deps tools
+	$(MAKE) check
 
 clean:
 	rm -rf "$(BIN_DIR)" "$(COVERAGE_FILE)"

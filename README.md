@@ -57,15 +57,19 @@ go get github.com/esobczak1970/yaml-util
 
 ## Development
 
-Make selects the exact Go version in `.go-version` through Go’s toolchain
-manager, including the matching `gofmt` and pinned v2 linter. An installed
-bootstrap Go is required; the first run may download the selected toolchain.
+Make verifies the already installed Go version in `.go-version`, matching
+`gofmt` and the pinned v2 linter. If you need the toolchain, explicitly run
+`bash scripts/setup.sh` and use the pinned Go in your shell. Setup never
+changes your user-wide Go environment. Prepare dependencies and tools separately;
+normal checks do not download dependencies or install the linter.
 
 Use the root Makefile:
 
 ```bash
 make help
 make doctor
+make deps
+make tools
 make test
 make test-race
 make coverage
@@ -77,6 +81,11 @@ make check
 `make modernize-check` runs `go fix -diff ./...` without changing source; it
 fails when the pinned Go toolchain recommends modernizations. Review the diff
 before applying `go fix ./...`, then run `make check` again.
+
+Use `make upgrade` for an explicit compatible patch update, module verification,
+and the quality gate with race tests. The older improvised `scripts/Make.sh`
+scaffold is retired: all its source files are tracked, dependencies use
+`make deps` or `make upgrade`, and normal setup never creates placeholder code.
 
 Run a specific package directly when needed:
 

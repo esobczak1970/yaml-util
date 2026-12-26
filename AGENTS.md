@@ -30,7 +30,10 @@ same change.
 ## Development workflow
 
 - Use the root Makefile as the canonical command interface.
-- Start with `make help` and `make doctor`.
+- Start with `make help` and `make doctor`. Prepare dependencies and the pinned
+  linter explicitly with `make deps` and `make tools`; checks never implicitly
+  download dependencies or install tools. Use `make upgrade` for compatible
+  patch updates and the full quality gate.
 - Run the smallest relevant test while developing and `make check` before
   finalizing a substantive change.
 - Use `make ci` when reproducing the repository's canonical CI/static
@@ -42,8 +45,8 @@ same change.
 - Keep `golangci-lint` on its v2 module path and repository-pinned v2.x
   release. Never downgrade to v1 to work around a Go-version error. If lint
   reports that it was built with an older Go version than the project targets,
-  rebuild the pinned v2 binary with the repository Go toolchain; `make lint`
-  verifies this automatically.
+  rebuild the pinned v2 binary with the repository Go toolchain using
+  `make tools`; `make lint` only verifies and runs it.
 
 ## Scope and code quality
 
