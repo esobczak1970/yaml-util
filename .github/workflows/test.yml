@@ -22,6 +22,8 @@ jobs:
         with:
           go-version-file: .go-version
           cache: true
+      - name: Prepare pinned dependencies and tools
+        run: make deps tools
       - name: Verify Go tests
         run: make test
       - name: Run canonical repository checks
