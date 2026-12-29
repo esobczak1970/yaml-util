@@ -20,7 +20,8 @@ if [[ -n "${GO_VERSION:-}" && "${GO_VERSION}" != "${pinned_go_version}" ]]; then
     exit 1
 fi
 readonly GO_VERSION="${pinned_go_version}"
-readonly GO_TOOLCHAIN="go${GO_VERSION}"
+readonly GO_TOOLCHAIN=local
+export GOTOOLCHAIN=local
 export GO_VERSION GO_TOOLCHAIN
 bash "${REPO_ROOT}/scripts/check-go-version.sh"
 
@@ -37,21 +38,6 @@ die() {
     exit 1
 }
 
-command_exists() {
-    command -v "$1" >/dev/null 2>&1
-}
-
-normalize_go_version() {
-    local version="$1"
-
-    # Accept either:
-    #   the version read from .go-version
-    # Toolchain version comes from .go-version.
-    version="${version#go}"
-
-    printf '%s\n' "${version}"
-}
-
 validate_go_version() {
     local version="$1"
 
@@ -60,38 +46,16 @@ validate_go_version() {
     fi
 }
 
-bootstrap_go_version() {
-    GOTOOLCHAIN=local go version 2>/dev/null | awk '{print $3}' || true
-}
-
 selected_go_version() {
     go version 2>/dev/null | awk '{print $3}' || true
 }
 
-check_bootstrap_go() {
-    if ! command_exists go; then
-        cat >&2 <<'EOF'
-[setup] ERROR: A bootstrap Go installation was not found in PATH.
-
-Install any supported Go release with toolchain-management support, then rerun
-this script. The bootstrap installation does not need to be the repository's
-required Go version; Go will automatically obtain the required toolchain.
-
-macOS with Homebrew:
-
-    brew install go
-
-EOF
-        exit 1
-    fi
-}
-
 configure_toolchain() {
-    log "Configuring Go toolchain baseline: go${GO_VERSION}"
-
-    # This explicit setup may obtain the pinned toolchain, but must never
-    # rewrite the user-wide Go environment. Keep the selection process-local.
-    export GOTOOLCHAIN="${GO_TOOLCHAIN}"
+    local root
+    root="$(bash "${REPO_ROOT}/scripts/EnsureGoToolchain.sh" --check)" ||
+        die "Run make toolchain-setup explicitly to provision the pinned compiler."
+    export GOROOT="${root}" PATH="${root}/bin:${PATH}" GOTOOLCHAIN=local
+    log "Using verified local Go ${GO_VERSION}."
 }
 
 check_go_version_file() {
@@ -131,17 +95,6 @@ check_go_mod() {
     # changed intentionally rather than as a side effect of environment setup.
     #
     # The effective development/build toolchain is controlled by GOTOOLCHAIN.
-}
-
-download_toolchain() {
-    log "Ensuring go${GO_VERSION} is available..."
-
-    # Explicitly request the baseline. If it is not already cached, the Go
-    # command downloads and verifies it through the standard toolchain
-    # mechanism.
-    GOTOOLCHAIN="go${GO_VERSION}" go version >/dev/null
-
-    log "go${GO_VERSION} is available."
 }
 
 verify_toolchain() {
@@ -188,19 +141,9 @@ main() {
     log "Setting up Go development environment"
     log "Required baseline: go${GO_VERSION}"
 
-    check_bootstrap_go
-
-    local bootstrap
-    bootstrap="$(bootstrap_go_version)"
-
-    if [[ -n "${bootstrap}" ]]; then
-        log "Bootstrap Go command: ${bootstrap}"
-    fi
-
     configure_toolchain
     check_go_version_file
     check_go_mod
-    download_toolchain
     verify_toolchain
     prepare_dependencies
     print_environment
