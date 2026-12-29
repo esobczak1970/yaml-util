@@ -57,11 +57,15 @@ go get github.com/esobczak1970/yaml-util
 
 ## Development
 
-Make verifies the already installed Go version in `.go-version`, matching
-`gofmt` and the pinned v2 linter. If you need the toolchain, explicitly run
-`bash scripts/setup.sh` and use the pinned Go in your shell. Setup never
-changes your user-wide Go environment. Prepare dependencies and tools separately;
-normal checks do not download dependencies or install the linter.
+Make selects the exact installed Go version in `.go-version`, matching
+`gofmt` and the pinned v2 linter. It also reuses the verified shared cache
+at `$HOME/.local/go-toolchains/go-<version>` (override with
+`GO_TOOLCHAIN_INSTALL_ROOT`) or an exact existing legacy CIP cache.
+Routine checks never download a compiler or rewrite global Go settings.
+If neither local installation matches, explicitly run `make toolchain-setup`.
+The legacy `bash scripts/setup.sh` uses the same selector and downloads only
+project dependencies; `make toolchain-test` and `make setup-toolchain-test`
+verify selection and setup with synthetic executables.
 
 Use the root Makefile:
 

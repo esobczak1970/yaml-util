@@ -11,10 +11,13 @@ SHELL := /bin/bash
 .DELETE_ON_ERROR:
 
 APP_NAME := yaml-util
-GO ?= go
+GO_ROOT ?= $(shell ./scripts/EnsureGoToolchain.sh)
+GO_BIN ?= $(GO_ROOT)/bin
+GO ?= $(GO_BIN)/go
 GO_VERSION ?= $(shell tr -d '[:space:]' < .go-version)
 GO_TOOLCHAIN ?= local
-GO_RUN = GOTOOLCHAIN=$(GO_TOOLCHAIN) $(GO)
+GO_LOCAL_ENV = GOTOOLCHAIN=local GOROOT="$(GO_ROOT)" PATH="$(GO_BIN):$(PATH)"
+GO_RUN = $(GO_LOCAL_ENV) $(GO)
 GO_OFFLINE = GOPROXY=off $(GO_RUN)
 BIN_DIR ?= $(CURDIR)/bin
 COVERAGE_FILE ?= coverage.out
@@ -25,16 +28,19 @@ GOLANGCI_LINT_MODULE ?= github.com/golangci/golangci-lint/v2/cmd/golangci-lint
 GOLANGCI_LINT_TIMEOUT ?= 5m
 GO_TOOLS_CACHE_ROOT ?= $(HOME)/.cache/go-tools
 # Reuse pinned binaries across repositories with matching Go and platform.
-GOLANGCI_LINT_BIN ?= $(GO_TOOLS_CACHE_ROOT)/golangci-lint/$(GOLANGCI_LINT_VERSION)/go$(GO_VERSION)/$(shell $(GO) env GOOS)-$(shell $(GO) env GOARCH)/golangci-lint
+GOLANGCI_LINT_BIN ?= $(GO_TOOLS_CACHE_ROOT)/golangci-lint/$(GOLANGCI_LINT_VERSION)/go$(GO_VERSION)/$(shell $(GO_RUN) env GOOS)-$(shell $(GO_RUN) env GOARCH)/golangci-lint
 GO_TEST_FLAGS ?=
 PKGS ?= ./...
 
+.PHONY: ensure-go-local toolchain-setup toolchain-test setup-toolchain-test
 .PHONY: help all doctor deps tidy update upgrade tools format format-check vet lint test test-race coverage build check ci clean modernize-check golangci-lint-bin
 
 help:
 	@printf '%s\n' \
 	  'yaml-util Make targets:' \
 	  '  make doctor       - Verify the local Go development toolchain.' \
+	  '  make toolchain-setup - Explicitly obtain the shared pinned Go compiler.' \
+	  '  make toolchain-test - Verify compiler selection without network.' \
 	  '  make deps         - Explicitly download and verify module dependencies.' \
 	  '  make tools        - Explicitly prepare the pinned linter.' \
 	  '  make format       - Apply gofmt simplifications to Go source.' \
@@ -62,7 +68,20 @@ help:
 
 all: build
 
-doctor:
+ensure-go-local:
+	@test "$(GO_TOOLCHAIN)" = local || { echo "GO_TOOLCHAIN must be local; use make toolchain-setup explicitly." >&2; exit 1; }
+	@test -n "$(GO_ROOT)" && test -x "$(GO_ROOT)/bin/go" || { echo "Matching Go toolchain unavailable; run make toolchain-setup." >&2; exit 1; }
+
+toolchain-setup:
+	@./scripts/EnsureGoToolchain.sh --install
+
+toolchain-test:
+	@bash scripts/test-go-toolchain.sh
+
+setup-toolchain-test:
+	@bash scripts/test-toolchain-setup.sh
+
+doctor: ensure-go-local
 	@command -v "$(GO)" >/dev/null || { echo "Go is required but was not found in PATH." >&2; exit 1; }
 	@$(GO_RUN) version
 	@actual="$$($(GO_RUN) env GOVERSION)"; expected="go$(GO_VERSION)"; \
@@ -126,7 +145,7 @@ lint: doctor
 	built_go="$$($(GO_RUN) version -m "$(GOLANGCI_LINT_BIN)" | awk 'NR==1 {print $$2}')"; \
 	built_cgo="$$($(GO_RUN) version -m "$(GOLANGCI_LINT_BIN)" | awk '$$1 == "build" && $$2 ~ /^CGO_ENABLED=/ {sub(/^CGO_ENABLED=/, "", $$2); print $$2; exit}')"; \
 	[[ "$$installed" == "$$expected" && "$$built_go" == "$$current_go" && "$$built_cgo" == "0" ]] || { echo "Pinned linter mismatch; run make tools first." >&2; exit 1; }
-	GOPROXY=off GOTOOLCHAIN="$(GO_TOOLCHAIN)" "$(GOLANGCI_LINT_BIN)" run --timeout="$(GOLANGCI_LINT_TIMEOUT)" $(PKGS)
+	GOPROXY=off $(GO_LOCAL_ENV) "$(GOLANGCI_LINT_BIN)" run --timeout="$(GOLANGCI_LINT_TIMEOUT)" $(PKGS)
 
 test: doctor
 	$(GO_OFFLINE) test -mod=readonly -count=1 $(GO_TEST_FLAGS) $(PKGS)
@@ -144,7 +163,7 @@ build: doctor
 modernize-check: doctor
 	@out="$$($(GO_OFFLINE) fix -mod=readonly -diff $(PKGS))"; [[ -z "$$out" ]] || { printf '%s\n' "$$out"; exit 1; }
 
-check: format-check vet lint modernize-check test-race build
+check: toolchain-test setup-toolchain-test format-check vet lint modernize-check test-race build
 
 ci: deps tools
 	$(MAKE) check
